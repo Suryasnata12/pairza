@@ -1,244 +1,513 @@
+
 "use client";
 
-import { useEffect, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
+
 import { useRouter } from "next/navigation";
-import { motion, type Variants } from "framer-motion";
-import { ArrowRight, Compass, MailWarning, Radar, Sparkles } from "lucide-react";
+
+import {
+  ArrowRight,
+  Link2,
+  MailWarning,
+  UserRound,
+} from "lucide-react";
+
 import { Button } from "@/components/ui/button";
-import { Card, CardContent } from "@/components/ui/card";
-import { MysteryReveal } from "@/components/mystery/mystery-reveal";
 import { useCurrentSession } from "@/features/session/hooks";
-import { useJoinMatchmaking, useLeaveMatchmaking, useMatchmakingStatus } from "@/features/matchmaking/hooks";
+
+import {
+  useJoinMatchmaking,
+  useLeaveMatchmaking,
+  useMatchmakingStatus,
+} from "@/features/matchmaking/hooks";
+
 import { useResendVerification } from "@/features/auth/hooks";
-import { ApiError } from "@/lib/api-client";
 import { useAuthStore } from "@/stores/use-auth-store";
-import { CATEGORY_LABELS } from "@/types";
+import { ApiError } from "@/lib/api-client";
 import { toast } from "sonner";
 
-function hasSeenReveal(sessionId: string): boolean {
-  if (typeof window === "undefined") return false;
-  return window.localStorage.getItem(`pairza_revealed_${sessionId}`) === "1";
+type LobbyMode = "ready" | "waiting" | "connected";
+
+function hasEnteredSession(sessionId: string): boolean {
+  try {
+    return (
+      window.localStorage.getItem(
+        `pairza_revealed_${sessionId}`
+      ) === "1"
+    );
+  } catch {
+    return false;
+  }
 }
-function markRevealSeen(sessionId: string) {
-  window.localStorage.setItem(`pairza_revealed_${sessionId}`, "1");
+
+function Worlds({
+  username,
+  mode,
+}: {
+  username?: string;
+  mode: LobbyMode;
+}) {
+  const waiting = mode === "waiting";
+  const connected = mode === "connected";
+
+  return (
+    <div className="grid w-full max-w-xl grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-2 sm:gap-8">
+
+      {/* Your world */}
+      <div className="flex min-w-0 flex-col items-center gap-2 sm:gap-3">
+
+        <div className="flex h-20 w-20 items-center justify-center rounded-full border border-signal-teal/40 bg-signal-teal-dim shadow-[0_0_35px_rgba(69,232,200,0.12)] sm:h-28 sm:w-28">
+          <UserRound className="h-9 w-9 text-signal-teal sm:h-12 sm:w-12" />
+        </div>
+
+        <h2 className="text-sm font-semibold text-ink sm:text-base">
+          Your World
+        </h2>
+
+        <p className="max-w-full truncate text-xs text-ink-muted">
+          {connected
+            ? "Connected"
+            : waiting
+              ? "In queue"
+              : username || "You"}
+        </p>
+      </div>
+
+      {/* Connection */}
+      <div
+        className="flex flex-col items-center gap-2"
+        aria-hidden="true"
+      >
+        {waiting ? (
+          <div className="flex items-center gap-1">
+            {[0, 1, 2, 3, 4].map((dot) => (
+              <span
+                key={dot}
+                className={`h-1.5 w-1.5 rounded-full motion-safe:animate-pulse ${
+                  dot < 3
+                    ? "bg-signal-teal"
+                    : "bg-signal-violet"
+                }`}
+                style={{
+                  animationDelay: `${dot * 160}ms`,
+                }}
+              />
+            ))}
+          </div>
+        ) : (
+          <Link2
+            className={`h-6 w-6 ${
+              connected
+                ? "text-signal-teal"
+                : "text-ink-faint"
+            }`}
+          />
+        )}
+      </div>
+
+      {/* Anonymous stranger */}
+      <div className="flex min-w-0 flex-col items-center gap-2 sm:gap-3">
+
+        <div className="flex h-20 w-20 items-center justify-center rounded-full border border-signal-violet/40 bg-signal-violet-dim shadow-[0_0_35px_rgba(155,123,255,0.12)] sm:h-28 sm:w-28">
+          <span className="font-display text-4xl font-bold text-signal-violet sm:text-5xl">
+            ?
+          </span>
+        </div>
+
+        <h2 className="text-sm font-semibold text-ink sm:text-base">
+          {connected ? "Your Stranger" : "Unknown World"}
+        </h2>
+
+        <p className="text-xs text-ink-muted">
+          {connected
+            ? "Connected"
+            : waiting
+              ? "Awaiting stranger"
+              : "Not connected"}
+        </p>
+      </div>
+    </div>
+  );
 }
 
 export default function HomePage() {
   const router = useRouter();
   const me = useAuthStore((s) => s.me);
-  const { data: session, isLoading: sessionLoading } = useCurrentSession();
+
+  const current = useCurrentSession();
+
+  const currentReady =
+    current.isFetchedAfterMount && current.isSuccess;
+
+  const session = currentReady ? current.data : undefined;
+
+  const matchmaking = useMatchmakingStatus(
+    currentReady && !session
+  );
+
+  const matchStatus = matchmaking.data;
+
   const join = useJoinMatchmaking();
-  const leaveMatchmaking = useLeaveMatchmaking();
+  const leave = useLeaveMatchmaking();
   const resendVerification = useResendVerification();
-  const { data: matchStatus } = useMatchmakingStatus(!session && !sessionLoading);
-  const [showReveal, setShowReveal] = useState(false);
-  const [clockNow, setClockNow] = useState(0);
-  useEffect(() =>{
-    if (matchStatus?.status !== "waiting") return;
-    const tick = () => setClockNow(Date.now());
-    tick();
-    const interval = window.setInterval(tick, 1000);
-    return () => window.clearInterval(interval);
-  }, [matchStatus?.status]);
-  const waitingSinceMs = matchStatus?.waiting_since
-    ? Date.parse(matchStatus.waiting_since)
-    : clockNow;
-  const waitingSeconds =
-    matchStatus?.status === "waiting"
-      ? Math.max(0, Math.floor((clockNow - waitingSinceMs) / 1000))
-      : 0;
 
+  const [waitingSeconds, setWaitingSeconds] = useState(0);
+
+  const [navigating, setNavigating] = useState(false);
+
+  const [resumeSessionId, setResumeSessionId] =
+    useState<string | null>(null);
+
+  const navigationRef = useRef<string | null>(null);
+
+  const waiting =
+    matchmaking.isFetchedAfterMount &&
+    matchStatus?.status === "waiting";
+
+  const enterMystery = useCallback(
+    (sessionId: string) => {
+      if (navigationRef.current === sessionId) return;
+
+      navigationRef.current = sessionId;
+      setNavigating(true);
+
+      // No reveal sequence or manual confirmation.
+      router.replace(`/mystery/${sessionId}`);
+    },
+    [router]
+  );
+
+  // Automatically enter a newly discovered active session.
   useEffect(() => {
-    if (session && session.status === "ACTIVE" && !hasSeenReveal(session.id)) {
-      setShowReveal(true);
+    if (!currentReady || session?.status !== "ACTIVE") {
+      return;
     }
-  }, [session]);
 
-  if (sessionLoading) {
-    return (
-      <div className="flex h-[60vh] items-center justify-center">
-        <div className="h-6 w-6 animate-spin rounded-full border-2 border-signal-teal border-t-transparent" />
-      </div>
-    );
+    if (hasEnteredSession(session.id)) {
+      setResumeSessionId(session.id);
+      return;
+    }
+
+    enterMystery(session.id);
+  }, [currentReady, session?.id, session?.status, enterMystery]);
+
+  // The player already waiting receives the real
+  // matched status from the matchmaking API.
+  useEffect(() => {
+    if (
+      !currentReady ||
+      session ||
+      !matchmaking.isFetchedAfterMount ||
+      !matchmaking.isSuccess ||
+      matchmaking.isFetching ||
+      matchStatus?.status !== "matched" ||
+      !matchStatus.session_id
+    ) {
+      return;
+    }
+
+    enterMystery(matchStatus.session_id);
+  }, [
+    currentReady,
+    session,
+    matchmaking.isFetchedAfterMount,
+    matchmaking.isSuccess,
+    matchmaking.isFetching,
+    matchStatus?.status,
+    matchStatus?.session_id,
+    enterMystery,
+  ]);
+
+  // Waiting time uses the backend queue timestamp.
+  useEffect(() => {
+    if (!waiting) {
+      setWaitingSeconds(0);
+      return;
+    }
+
+    const parsed = matchStatus?.waiting_since
+      ? Date.parse(matchStatus.waiting_since)
+      : NaN;
+
+    const startedAt = Number.isFinite(parsed)
+      ? parsed
+      : Date.now();
+
+    const tick = () => {
+      setWaitingSeconds(
+        Math.max(
+          0,
+          Math.floor((Date.now() - startedAt) / 1000)
+        )
+      );
+    };
+
+    tick();
+
+    const interval = window.setInterval(tick, 1000);
+
+    return () => window.clearInterval(interval);
+  }, [waiting, matchStatus?.waiting_since]);
+
+  function startSearch() {
+    join.mutate(undefined, {
+      onSuccess: (result) => {
+        // The second player can receive a match
+        // directly from the join request.
+        if (
+          result.status === "matched" &&
+          result.session_id
+        ) {
+          enterMystery(result.session_id);
+        }
+      },
+
+      onError: (err) => {
+        toast.error(
+          err instanceof ApiError &&
+            err.code === "email_not_verified"
+            ? "Verify your email first — check your inbox."
+            : "Couldn't start matchmaking. Please try again."
+        );
+      },
+    });
   }
 
-  if (showReveal && session) {
-    return (
-      <MysteryReveal
-        session={session}
-        onComplete={() => {
-          markRevealSeen(session.id);
-          setShowReveal(false);
-          router.push(`/mystery/${session.id}`);
-        }}
-      />
-    );
+  function cancelSearch() {
+    leave.mutate(undefined, {
+      onSuccess: () =>
+        toast.success("Matchmaking cancelled."),
+
+      onError: () =>
+        toast.error(
+          "Couldn't cancel your search. Please try again."
+        ),
+    });
   }
 
-  // --- Already matched, mid-investigation ---
-  if (session) {
-    const solvedStages = session.current_stage_number - 1;
+  const timer = `${String(
+    Math.floor(waitingSeconds / 60)
+  ).padStart(2, "0")}:${String(
+    waitingSeconds % 60
+  ).padStart(2, "0")}`;
+
+  const readyToResume =
+    session?.status === "ACTIVE" &&
+    resumeSessionId === session.id;
+
+  const connecting =
+    navigating ||
+    (session?.status === "ACTIVE" && !readyToResume) ||
+    (
+      matchmaking.isFetchedAfterMount &&
+      matchmaking.isSuccess &&
+      matchStatus?.status === "matched" &&
+      !session
+    );
+
+  const mode: LobbyMode = connecting || readyToResume
+    ? "connected"
+    : waiting
+      ? "waiting"
+      : "ready";
+
+  if (!connecting && !currentReady) {
     return (
-      <div className="mx-auto max-w-xl">
-        <p className="mb-8 font-mono text-xs uppercase tracking-[0.3em] text-signal-teal">Investigation in progress</p>
-        <Card className="overflow-hidden">
-          <div className="h-1 w-full bg-gradient-to-r from-signal-teal to-signal-violet" />
-          <CardContent className="flex flex-col gap-4 p-8">
-            <span className="font-mono text-xs uppercase tracking-widest text-ink-faint">
-              {CATEGORY_LABELS[session.mystery.category] ?? session.mystery.category}
-            </span>
-            <h2 className="font-display text-2xl font-bold text-ink">{session.mystery.title}</h2>
+      <div className="flex w-full flex-col items-center justify-center gap-4 text-center">
+        {current.isError ? (
+          <>
             <p className="text-sm text-ink-muted">
-              {solvedStages > 0
-                ? `You and your stranger have cleared ${solvedStages} stage${solvedStages === 1 ? "" : "s"} so far.`
-                : "Your investigation is waiting for you to pick it back up."}
+              Couldn't check your investigation.
             </p>
-            <Button size="lg" className="mt-2 w-full" onClick={() => router.push(`/mystery/${session.id}`)}>
-              Continue investigation <ArrowRight className="h-4 w-4" />
+
+            <Button
+              variant="outline"
+              onClick={() => void current.refetch()}
+            >
+              Retry
             </Button>
-          </CardContent>
-        </Card>
+          </>
+        ) : (
+          <p className="text-sm text-ink-muted">
+            Preparing your lobby…
+          </p>
+        )}
       </div>
     );
   }
 
-  // --- Waiting for a partner ---
-  if (matchStatus?.status === "waiting") {
-    return (
-      <div className="mx-auto flex max-w-md flex-col items-center gap-6 py-20 text-center">
-        <motion.div
-          animate={{ rotate: 360 }}
-          transition={{ duration: 2.4, repeat: Infinity, ease: "linear" }}
-        >
-          <Radar className="h-10 w-10 text-signal-teal" />
-        </motion.div>
-        <h2 className="font-display text-2xl font-bold text-ink">
-          Finding your stranger…
-        </h2>
-        <p className="text-sm text-ink-muted">
-          We'll pair you as soon as another eligible player is ready.
-        </p>
-        <div className="rounded-xl border border-border-subtle bg-white/5 px-5 py-3">
-          <p className="text-xs text-ink-faint">Time searching</p>
-          <p className="mt-1 font-mono text-2xl text-signal-teal">
-            {Math.floor(waitingSeconds / 60)}:
-            {String(waitingSeconds % 60).padStart(2, "0")}
-          </p>
-        </div>
-        <Button
-          variant="outline"
-          disabled={leaveMatchmaking.isPending}
-          onClick={() => 
-            leaveMatchmaking.mutate(undefined,{
-              onSuccess: () => toast.success("Matchmaking cancelled."),
-              onError: () =>
-                toast.error("Couldn't cancel your search. Please try again."),
-            })
-          }
-        >
-          {leaveMatchmaking.isPending ? "Cancelling…" : "Cancel search"}
-        </Button>
-      </div>
+  if (
+    !connecting &&
+    !session &&
+    !waiting &&
+    (
+      !matchmaking.isFetchedAfterMount ||
+      matchmaking.isError
     )
+  ) {
+    return (
+      <div className="flex w-full flex-col items-center justify-center gap-4 text-center">
+        {matchmaking.isError ? (
+          <>
+            <p className="text-sm text-ink-muted">
+              Couldn't connect to matchmaking.
+            </p>
+
+            <Button
+              variant="outline"
+              onClick={() => void matchmaking.refetch()}
+            >
+              Retry
+            </Button>
+          </>
+        ) : (
+          <p className="text-sm text-ink-muted">
+            Preparing your lobby…
+          </p>
+        )}
+      </div>
+    );
   }
 
-  // --- Ready to start ---
-  // One orchestrated entrance (icon, then headline, then streak badge, then button, each
-  // staggered a beat after the last) rather than scattered per-element effects — after that,
-  // the only motion left running is the icon's outward signal pings and the button's glow,
-  // both purposeful: this is the moment Pairza is telling you a door is open right now.
-  // Typed explicitly as Variants: an untyped object literal here infers `ease` as a generic
-  // number[], which framer-motion's real types reject (it needs a fixed-length tuple). The
-  // annotation makes TypeScript check the literal against the correct shape at declaration time.
-  const ENTRANCE: Variants = {
-    hidden: { opacity: 0, y: 16 },
-    show: { opacity: 1, y: 0, transition: { duration: 0.5, ease: [0.16, 1, 0.3, 1] } },
-  };
+  if (session?.status === "WAITING") {
+    return (
+      <p className="text-center text-sm text-ink-muted">
+        Preparing your investigation…
+      </p>
+    );
+  }
 
   return (
-    <motion.div
-      className="mx-auto flex max-w-xl flex-col items-center gap-8 py-12 text-center"
-      initial="hidden"
-      animate="show"
-      variants={{ hidden: {}, show: { transition: { staggerChildren: 0.12 } } }}
-    >
-      <motion.div variants={ENTRANCE} className="relative flex h-16 w-16 items-center justify-center">
-        {/* Three outward pings at staggered delays read as one continuous signal, not three loops. */}
-        <span className="absolute inset-0 rounded-2xl bg-signal-teal/40 animate-signal-ring" />
-        <span className="absolute inset-0 rounded-2xl bg-signal-teal/40 animate-signal-ring [animation-delay:0.9s]" />
-        <span className="absolute inset-0 rounded-2xl bg-signal-teal/40 animate-signal-ring [animation-delay:1.8s]" />
-        <div className="relative flex h-16 w-16 items-center justify-center rounded-2xl bg-signal-teal-dim">
-          <Compass className="h-8 w-8 text-signal-teal" />
-        </div>
-      </motion.div>
-      <motion.div variants={ENTRANCE}>
-        <h1 className="font-display text-3xl font-bold text-ink sm:text-4xl">
-          Your next experience is ready, {me?.profile.username}.
-        </h1>
-        <p className="mt-3 text-ink-muted">
-          Somewhere out there is a stranger about to see the same door open. Neither of you knows yet who's on the
-          other side.
-        </p>
-      </motion.div>
-      {me && me.profile.current_streak > 0 && (
-        <motion.div
-          variants={ENTRANCE}
-          className="flex items-center gap-2 rounded-full bg-white/5 px-4 py-1.5 text-xs font-mono text-gold"
+    <section className="mx-auto flex w-full max-w-2xl flex-col items-center gap-5 text-center sm:gap-8">
+
+      <Worlds
+        username={me?.profile.username}
+        mode={mode}
+      />
+
+      {connecting ? (
+        <div
+          className="flex flex-col items-center gap-3"
+          role="status"
         >
-          <Sparkles className="h-3.5 w-3.5" /> {me.profile.current_streak}-day streak — keep it alive
-        </motion.div>
-      )}
-      {me && !me.is_verified && (
-        <motion.div
-          variants={ENTRANCE}
-          className="flex w-full max-w-md flex-col items-center gap-3 rounded-xl border border-gold/30 bg-gold/5 p-4 text-sm"
-        >
-          <div className="flex items-center gap-2 text-gold">
-            <MailWarning className="h-4 w-4" /> Verify your email to start matching
-          </div>
-          <p className="text-ink-muted">
-            We sent a link to {me.email}. You can look around, but you'll need to confirm it before entering a mystery.
+          <h1 className="font-display text-2xl font-bold text-signal-teal sm:text-3xl">
+            Worlds connected.
+          </h1>
+
+          <p className="text-sm text-ink-muted">
+            Entering your investigation…
           </p>
+        </div>
+      ) : readyToResume && session ? (
+        <>
+          <h1 className="font-display text-2xl font-bold text-ink sm:text-3xl">
+            Investigation in progress.
+          </h1>
+
+          <Button
+            size="lg"
+            onClick={() => enterMystery(session.id)}
+          >
+            Continue investigation
+            <ArrowRight className="h-4 w-4" />
+          </Button>
+        </>
+      ) : waiting ? (
+        <>
+          <h1 className="font-display text-2xl font-bold text-ink sm:text-3xl">
+            Finding your stranger…
+          </h1>
+
+          <div className="flex flex-col gap-1">
+            <p className="text-xs text-ink-muted">
+              Time searching
+            </p>
+
+            <p className="font-mono text-3xl text-signal-teal">
+              {timer}
+            </p>
+          </div>
+
+          {matchmaking.isError && (
+            <p className="text-xs text-ink-muted">
+              Connection interrupted. Retrying…
+            </p>
+          )}
+
           <Button
             variant="outline"
-            size="sm"
-            disabled={resendVerification.isPending || resendVerification.isSuccess}
-            onClick={() =>
-              resendVerification.mutate(undefined, {
-                onSuccess: () => toast.success("Sent — check your inbox."),
-                onError: () => toast.error("Couldn't resend the email. Try again in a moment."),
-              })
-            }
+            disabled={leave.isPending}
+            onClick={cancelSearch}
           >
-            {resendVerification.isSuccess ? "Sent" : resendVerification.isPending ? "Sending…" : "Resend email"}
+            {leave.isPending
+              ? "Cancelling…"
+              : "Cancel search"}
           </Button>
-        </motion.div>
+        </>
+      ) : (
+        <>
+          <h1 className="font-display text-3xl font-bold tracking-tight text-ink sm:text-4xl">
+            Two worlds.{" "}
+            <span className="bg-gradient-to-r from-signal-teal to-signal-violet bg-clip-text text-transparent">
+              One mystery.
+            </span>
+          </h1>
+
+          {me && !me.is_verified && (
+            <div className="flex w-full max-w-md flex-col items-center gap-2 rounded-xl border border-gold/30 bg-gold/5 p-3">
+
+              <div className="flex items-center gap-2 text-sm text-gold">
+                <MailWarning className="h-4 w-4" />
+                Verify your email to start matching
+              </div>
+
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={
+                  resendVerification.isPending ||
+                  resendVerification.isSuccess
+                }
+                onClick={() =>
+                  resendVerification.mutate(undefined, {
+                    onSuccess: () =>
+                      toast.success("Check your inbox."),
+
+                    onError: () =>
+                      toast.error(
+                        "Couldn't resend the verification email."
+                      ),
+                  })
+                }
+              >
+                {resendVerification.isSuccess
+                  ? "Sent"
+                  : resendVerification.isPending
+                    ? "Sending…"
+                    : "Resend email"}
+              </Button>
+            </div>
+          )}
+
+          <Button
+            size="lg"
+            className="w-full max-w-xs"
+            disabled={join.isPending || leave.isPending}
+            onClick={startSearch}
+          >
+            {join.isPending
+              ? "Connecting…"
+              : "FIND STRANGER"}
+
+            <ArrowRight className="h-4 w-4" />
+          </Button>
+        </>
       )}
-      <motion.div variants={ENTRANCE} className="relative">
-        {/* A soft breathing glow behind the button — the one thing on this screen asking to be
-            clicked, so it's the one thing that keeps moving once everything else has settled. */}
-        <span className="absolute inset-0 -z-10 rounded-xl bg-signal-teal/50 blur-xl animate-thread-glow" />
-        <Button
-          size="lg"
-          onClick={() =>
-            join.mutate(undefined, {
-              onError: (err) => {
-                // The backend gate (matchmaking/service.py) is the source of truth; the banner
-                // above is a courtesy. This catches the case where someone clicks anyway, or the
-                // banner's is_verified is momentarily stale.
-                toast.error(
-                  err instanceof ApiError && err.code === "email_not_verified"
-                    ? "Verify your email first — check your inbox for the link."
-                    : "Couldn't open the door. Try again."
-                );
-              },
-            })
-          }
-          disabled={join.isPending}
-        >
-          {join.isPending ? "Opening the door…" : "Enter today's mystery"} <ArrowRight className="h-4 w-4" />
-        </Button>
-      </motion.div>
-    </motion.div>
+    </section>
   );
 }

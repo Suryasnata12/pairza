@@ -15,7 +15,7 @@ import { api } from "@/lib/api-client";
 import { NotificationPermissionPrompt } from "@/components/notifications/notification-permission-prompt";
 
 const NAV_LINKS = [
-  { href: "/home", label: "Today" },
+  { href: "/home", label: "Play" },
   { href: "/vault", label: "Memory Vault" },
   { href: "/profile", label: "Profile" },
 ];
@@ -23,6 +23,7 @@ const NAV_LINKS = [
 export default function AppLayout({ children }: { children: React.ReactNode }) {
   const router = useRouter();
   const pathname = usePathname();
+  const isLobby = pathname === "/home";
   const { me, isLoading } = useAuthStore();
   const logout = useLogout();
 
@@ -57,7 +58,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
   }
 
   return (
-    <div className="min-h-screen">
+    <div className={cn("min-h-screen", isLobby && "flex flex-col")}>
       <NotificationPermissionPrompt userId={me.id} />
       <header className="sticky top-0 z-30 border-b border-border-subtle bg-void/80 backdrop-blur-lg">
         <div className="mx-auto flex max-w-6xl items-center justify-between px-6 py-4">
@@ -166,7 +167,10 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
           ))}
         </nav>
       </header>
-      <main className="mx-auto max-w-6xl overflow-x-hidden px-6 py-10">{children}</main>
+      <main className={cn("mx-auto w-full max-w-6xl", isLobby
+        ? "flex min-h-0 flex-1 flex-col justify-center px-4 py-4 pb-14 sm:px-6"
+        : "overflow-x-hidden px-6 py-10"
+      )}>{children}</main>
     </div>
   );
 }
