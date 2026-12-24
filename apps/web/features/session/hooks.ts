@@ -6,7 +6,9 @@ import type { AnswerResponse, Evidence, SessionDetail } from "@/types";
 export function useCurrentSession() {
   return useQuery({
     queryKey: ["session", "current"],
-    queryFn: () => api.get<SessionDetail | null>("/sessions/current"),
+    queryFn: () =>
+      api.get<SessionDetail | null>("/sessions/current"),
+    refetchOnMount: "always",
     refetchInterval: 15000,
   });
 }

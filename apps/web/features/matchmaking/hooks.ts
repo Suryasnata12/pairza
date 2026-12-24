@@ -13,6 +13,8 @@ export function useMatchmakingStatus(enabled: boolean) {
     queryKey: ["matchmaking", "status"],
     queryFn: () => api.get<MatchmakingStatus>("/matchmaking/status"),
     enabled,
+    staleTime: 0,
+    refetchOnMount: "always",
     refetchInterval: (query) =>
       query.state.data?.status === "waiting" ? 2000 : false,
   });

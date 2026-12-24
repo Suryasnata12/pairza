@@ -1,6 +1,6 @@
 "use client";
 
-import { use } from "react";
+import { use, useEffect } from "react";
 import Link from "next/link";
 import { ArrowLeft } from "lucide-react";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -16,6 +16,17 @@ import type { SessionDetail } from "@/types";
 export default function MysteryWorkspacePage({ params }: { params: Promise<{ sessionId: string }> }) {
   const { sessionId } = use(params);
   const { data: session, isLoading } = useSession(sessionId);
+  useEffect(() => {
+    if (session?.status !== "ACTIVE") return;
+    try {
+      window.localStorage.setItem(
+        `pairza_revealed_${session.id}`,
+        "1"
+      );
+    } catch {
+      // Storage restrictions must never block gameplay.
+    }
+  }, [session?.id, session?.status]);
 
   if (isLoading) {
     return (
