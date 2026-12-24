@@ -68,7 +68,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
           rel="stylesheet"
         />
       </head>
-      <body className="min-h-screen bg-void font-body antialiased">
+      <body className="min-h-dvh bg-void font-body antialiased">
         <QueryProvider>
           <AuthProvider>
             {children}
