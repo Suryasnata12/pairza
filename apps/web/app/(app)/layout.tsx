@@ -26,6 +26,11 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
   const isLobby = pathname === "/home";
   const { me, isLoading } = useAuthStore();
   const logout = useLogout();
+  useEffect(() => {
+    if (!isLoading && !me) {
+      router.replace("/");
+    }
+  }, [isLoading, me, router]);
 
   useEffect(() => {
     if (!me?.id) return;

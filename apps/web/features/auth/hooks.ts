@@ -32,9 +32,13 @@ export function useLogin() {
 
 export function useLogout() {
   const setMe = useAuthStore((s) => s.setMe);
+  const queryClient = useQueryClient();
   return useMutation({
     mutationFn: () => api.post("/auth/logout"),
-    onSuccess: () => setMe(null),
+    onSuccess: () => {
+      setMe(null);
+      queryClient.clear();
+    },
   });
 }
 
