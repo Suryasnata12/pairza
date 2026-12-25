@@ -37,10 +37,10 @@ class Settings(BaseSettings):
     # --- OAuth (Google) ---
     GOOGLE_CLIENT_ID: str = ""
     GOOGLE_CLIENT_SECRET: str = ""
-    GOOGLE_REDIRECT_URI: str = "https://pairza-inky.vercel.app/auth/google/callback"
+    GOOGLE_REDIRECT_URI: str = "https://pairza.in/auth/google/callback"
 
     # --- CORS ---
-    CORS_ORIGINS: List[str] = ["https://pairza-inky.vercel.app"]
+    CORS_ORIGINS: List[str] = ["https://pairza.in", "https://pairza-inky.vercel.app",]
 
     # Comma-separated IPs/CIDRs of a reverse proxy or tunnel client (e.g. cloudflared, ngrok,
     # nginx) that Pairza should trust to set X-Forwarded-For. Empty (the default) means: trust
@@ -87,7 +87,7 @@ class Settings(BaseSettings):
     # --- Web Push notifications ---
     VAPID_PUBLIC_KEY: str = ""
     VAPID_PRIVATE_KEY: str = ""
-    VAPID_SUBJECT: str = "https://pairza-inky.vercel.app"
+    VAPID_SUBJECT: str = "https://pairza.in"
 
     # --- Engagement / promotional notifications ---
     ENGAGEMENT_NOTIFICATIONS_MODE: str = "off"
@@ -99,7 +99,7 @@ class Settings(BaseSettings):
     ENGAGEMENT_NOTIFICATIONS_TEST_END_AT: datetime | None = None
 
     # --- Frontend URLs (for links in emails etc.) ---
-    FRONTEND_URL: str = "https://pairza-inky.vercel.app/"
+    FRONTEND_URL: str = "https://pairza.in"
 
     # --- Demo data credentials (scripts/seed_demo.py ONLY — never used at runtime, and
     # seed_demo.py itself refuses to run unless ENVIRONMENT=development) ---

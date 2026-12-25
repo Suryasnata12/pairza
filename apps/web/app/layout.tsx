@@ -8,7 +8,7 @@ import "./globals.css";
 
 
 export const metadata: Metadata = {
-  metadataBase: new URL("https://pairza-inky.vercel.app"),
+  metadataBase: new URL("https://pairza.in"),
 
   title: "Pairza | Play Online Mystery Games with Strangers",
 
@@ -28,7 +28,7 @@ export const metadata: Metadata = {
     title: "Pairza | Play Online Mystery Games with Strangers",
     description:
       "Meet a stranger, uncover clues, and solve a mystery together in Pairza, a multiplayer online mystery game.",
-    url: "https://pairza-inky.vercel.app/",
+    url: "https://pairza.in/",
     siteName: "Pairza",
     type: "website",
   },
