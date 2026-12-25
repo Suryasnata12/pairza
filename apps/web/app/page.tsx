@@ -22,6 +22,17 @@ export default function LandingPage() {
 
   return (
     <div className={styles.page}>
+      <script
+        type="application/ld+json"
+         dangerouslySetInnerHTML={{
+          __html: JSON.stringify({
+            "@context": "https://schema.org",
+            "@type": "WebSite",
+            name: "Pairza",
+            url: "https://pairza.in/",
+          }),
+        }}
+      />
       <header className={styles.header}>
         <Link href="/" className={styles.brand}>
           <Image
