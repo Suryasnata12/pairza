@@ -120,6 +120,12 @@ class Settings(BaseSettings):
     # app/ai/gemini.py's GeminiConfigError) rather than a confusing HTTP error.
     GEMINI_API_KEY: str = ""
     MYSTERY_GENERATOR_MODEL: str = "gemini-3.5-flash-lite"
+    MYSTERY_VALIDATOR_MODEL: str = ""
+
+    @property
+    def mystery_review_model(self) -> str:
+        return self.MYSTERY_VALIDATOR_MODEL.strip() or self.MYSTERY_GENERATOR_MODEL
+
     # If True, mysteries that pass every validation stage go straight to
     # PUBLISHED (playable immediately). If False, they stop at VALIDATED
     # and an admin must explicitly publish each one — see section 10 of

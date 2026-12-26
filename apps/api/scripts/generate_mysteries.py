@@ -48,7 +48,7 @@ logger = logging.getLogger("pairza.generate_mysteries")
 
 MAX_ATTEMPTS_PER_MYSTERY = 3
 MAX_PLAN_ATTEMPTS = 3
-GENERATOR_VERSION_PREFIX = "v2-plan-first"
+GENERATOR_VERSION_PREFIX = "v3-blind-solve"
 
 CATEGORY_GUIDANCE = {
     "internet_hunt": "archived pages, forum fragments, filenames, metadata, link trails, or old-internet evidence",
@@ -540,6 +540,12 @@ VALIDATED CHALLENGE PLAN — implement this plan exactly; do not redesign the ar
 EXISTING PAIRZA EXAMPLE (for format and tone only; do not copy its title, answers, clues, scenario, or distinctive wording):
 {example}
 
+PLAYER SOLVABILITY CHECK BEFORE OUTPUT:
+- State the precise question and submission format in each shared stage context. Put every necessary fact, rule, key, unit, ordering convention and tie-breaker in unlocked context or clues. Summary, flavor text, plan and metadata are unavailable for solving.
+- Work out the answer from the two clues before writing the key. Independently recalculate every number and position (including which blank is requested), and check spelling character by character. Avoid answers distinguished only by punctuation or signs because gameplay strips punctuation.
+- Remove each current clue in turn. Each removal must leave multiple plausible answers. With both clues and prior checkpoints exactly one result must remain. Try to construct a second solution and repair any ambiguity before output.
+- Never reveal an unsolved answer in the title, context, or earlier stages. Use only the requested submission format and verified equivalent variants.
+
 CONTENT AND STRUCTURE REQUIREMENTS:
 - Use exactly {plan['stage_count']} stages as specified by the validated plan; stage numbers must be sequential from 1.
 - Return exactly one player_a clue and one player_b clue per stage. They must provide genuinely different, complementary information; neither clue alone should solve that stage.
@@ -772,7 +778,7 @@ async def generate_for_category(
 
         try:
             validated_candidate, result = await validate_mystery(
-                db, raw, settings.GEMINI_API_KEY, settings.MYSTERY_GENERATOR_MODEL
+                db, raw, settings.GEMINI_API_KEY, settings.mystery_review_model
             )
         except Exception as exc:  # noqa: BLE001
             await db.rollback()
