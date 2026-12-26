@@ -180,3 +180,55 @@ def test_prompt_has_explicit_answer_leak_self_audit() -> None:
     prompt = _build_generation_prompt("logic", 5, plan, "(no relevant example)")
     assert "CRITICAL ANSWER-LEAK AUDIT" in prompt
     assert "Do not change the answer merely to evade the check" in prompt
+
+
+def test_grid_retry_has_one_shared_position_and_four_per_player():
+    import re
+    from scripts.generate_mysteries import _grid_retry
+
+    for _ in range(100):
+        plan, evidence = _grid_retry()
+        assert validate_challenge_plan(plan, "logic", 1) is None
+        choices = []
+        for clue in evidence["clues"]:
+            a, b, c, d = re.search(r"row (\w) or (\w), column (\d+) or (\d+)", clue["text"]).groups()
+            options = {row + col for row in (a, b) for col in (c, d)}
+            assert len(options) == 4
+            choices.append(options)
+        assert choices[0] & choices[1] == set(evidence["final_answer_patterns"])
+
+
+async def test_failed_logic_draft_switches_to_validated_grid_without_saving(monkeypatch, capsys):
+    import json
+    from unittest.mock import AsyncMock
+    from scripts import generate_mysteries as gen, validate_mystery as validator
+    from tests.test_validate_mystery_difficulty import blind_response, audit_response
+
+    plan = make_plan("logic", 1)
+    grid_plan, evidence = gen._grid_retry()
+    first = make_candidate(plan)
+    first.update(category="logic", final_answer_patterns=["cross"])
+    first["stages"][0]["context"] = "Which suspect is Cross?"
+    second = make_candidate(grid_plan)
+    second["category"] = "logic"
+    monkeypatch.setattr(gen.settings, "GEMINI_API_KEY", "test")
+    monkeypatch.setattr(gen, "_grid_retry", lambda: (grid_plan, evidence))
+    monkeypatch.setattr(gen, "_generate_valid_plan", AsyncMock(return_value=plan))
+    monkeypatch.setattr(gen, "_fetch_example", AsyncMock(side_effect=AssertionError("stale example")))
+    monkeypatch.setattr(gen, "call_gemini", AsyncMock(side_effect=[json.dumps(first), json.dumps(second)]))
+    monkeypatch.setattr(validator, "check_duplicates", AsyncMock(return_value=validator.ValidationResult.ok("duplicate")))
+    key = evidence["final_answer_patterns"][0]
+    review = AsyncMock(side_effect=[
+        blind_response(key), audit_response(), json.dumps({k: 95 for k in validator._SCORE_KEYS}),
+    ])
+    monkeypatch.setattr(validator, "call_gemini", review)
+    db = AsyncMock()
+    stats = await gen.generate_for_category(db, "logic", 1, 1, dry_run=True)
+    assert stats["attempts"] == 2 and stats["valid"] == 1, stats
+    assert stats["saved"] == 0
+    db.commit.assert_not_awaited()
+    assert review.await_count == 3
+    assert key not in review.await_args_list[0].args[0]
+    preview = json.loads(capsys.readouterr().out)
+    assert preview["final_answer_patterns"] == [key]
+    assert preview["stages"][0]["clues"] == evidence["clues"]

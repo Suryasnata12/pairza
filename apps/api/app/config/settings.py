@@ -9,6 +9,7 @@ different .env files.
 from functools import lru_cache
 from typing import List
 
+from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from pathlib import Path
 from datetime import datetime
@@ -119,6 +120,9 @@ class Settings(BaseSettings):
     # Leaving GEMINI_API_KEY blank makes both fail fast with a clear message (see
     # app/ai/gemini.py's GeminiConfigError) rather than a confusing HTTP error.
     GEMINI_API_KEY: str = ""
+    GEMINI_MAX_RPM: int = Field(default=12, ge=1, le=60000)
+    GEMINI_MAX_RPD: int = Field(default=400, ge=1)
+    GEMINI_MAX_RETRIES: int = Field(default=3, ge=0, le=6)
     MYSTERY_GENERATOR_MODEL: str = "gemini-3.5-flash-lite"
     MYSTERY_VALIDATOR_MODEL: str = ""
 

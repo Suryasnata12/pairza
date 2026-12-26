@@ -29,7 +29,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from app.ai.gemini import call_gemini
+from app.ai.gemini import GeminiUnavailable, call_gemini
 from app.common.database import AsyncSessionLocal
 from app.config.settings import get_settings
 from app.mysteries.difficulty import (
@@ -48,7 +48,7 @@ logger = logging.getLogger("pairza.generate_mysteries")
 
 MAX_ATTEMPTS_PER_MYSTERY = 3
 MAX_PLAN_ATTEMPTS = 3
-GENERATOR_VERSION_PREFIX = "v3-blind-solve"
+GENERATOR_VERSION_PREFIX = "v3.1-blind-solve"
 
 CATEGORY_GUIDANCE = {
     "internet_hunt": "archived pages, forum fragments, filenames, metadata, link trails, or old-internet evidence",
@@ -267,6 +267,10 @@ def validate_challenge_plan(plan: Any, category: str, difficulty: int) -> str | 
 def _build_plan_prompt(category: str, difficulty: int) -> str:
     tier = get_difficulty_tier(difficulty)
     rules = DIFFICULTY_RULES[difficulty]
+    guidance = CATEGORY_GUIDANCE[category]
+    if category == "logic" and difficulty == 1:
+        guidance = ("Use one deduction to derive a code from complementary records. "
+                    "Avoid culprits, alibis and surnames. Each record alone must leave multiple options.")
     allowed = sorted(MECHANICS_BY_CATEGORY[category])
     # The illustrated JSON shape follows the requested level instead of always
     # showing a single-stage example that could bias a Level 4/5 plan downward.
@@ -293,7 +297,7 @@ REQUEST
 - Category: {category}
 - Difficulty selected by the admin: {difficulty}
 - Gameplay time limit for the complete mystery: {tier.time_limit_minutes} minutes
-- Category guidance: {CATEGORY_GUIDANCE[category]}
+- Category guidance: {guidance}
 
 PYTHON-DEFINED DIFFICULTY CONTRACT (authoritative; do not reinterpret it):
 {json.dumps(rules, indent=2)}
@@ -338,6 +342,8 @@ async def _generate_valid_plan(category: str, difficulty: int) -> dict:
                 prompt, settings.GEMINI_API_KEY, settings.MYSTERY_GENERATOR_MODEL
             )
             plan = _extract_json(response)
+        except GeminiUnavailable:
+            raise
         except Exception as exc:  # API/parser failure is one rejected plan attempt.
             last_reason = f"planning call or JSON parsing failed: {exc}"
             logger.warning(
@@ -541,6 +547,7 @@ EXISTING PAIRZA EXAMPLE (for format and tone only; do not copy its title, answer
 {example}
 
 PLAYER SOLVABILITY CHECK BEFORE OUTPUT:
+- If using suspects, supply the complete roster and relevant assignments. Never hide necessary facts to avoid a leak. Ask for a derived result such as a combined code instead of a name that must appear in a roster.
 - State the precise question and submission format in each shared stage context. Put every necessary fact, rule, key, unit, ordering convention and tie-breaker in unlocked context or clues. Summary, flavor text, plan and metadata are unavailable for solving.
 - Work out the answer from the two clues before writing the key. Independently recalculate every number and position (including which blank is requested), and check spelling character by character. Avoid answers distinguished only by punctuation or signs because gameplay strips punctuation.
 - Remove each current clue in turn. Each removal must leave multiple plausible answers. With both clues and prior checkpoints exactly one result must remain. Try to construct a second solution and repair any ambiguity before output.
@@ -572,19 +579,67 @@ For each stage, copy mechanic, reasoning_operation, and requires_checkpoints fro
 """
 
 
+def _grid_retry() -> tuple[dict, dict]:
+    """A bounded Level 1 alternative when free-form logic generation stalls."""
+    def split(values):
+        common, left, right = random.sample(values, 3)
+        return common, [random.sample([common, other], 2) for other in (left, right)]
+
+    row, rows = split("ABCDEFGHJKLMNPQRSTUVWXYZ")
+    column, columns = split(range(10, 100))
+    operation = "Intersect both records to locate the only grid position compatible with both."
+    plan = {"difficulty": 1, "stage_count": 1, "stages": [{
+        "stage_number": 1, "mechanic": "elimination", "reasoning_operation": operation,
+        "purpose": "Locate the missing item by its grid position", "requires": [],
+        "produces": "final answer",
+    }]}
+    evidence = {
+        "context": "Where is the missing item? Both records are accurate. Every row-column pairing "
+                   "in each record is possible. Enter the shared row letter followed by the column number without spaces.",
+        "clues": [
+            {"role": role, "text": f"Record {i + 1}: row {rows[i][0]} or {rows[i][1]}, "
+             f"column {columns[i][0]} or {columns[i][1]}."}
+            for i, role in enumerate(("player_a", "player_b"))
+        ],
+        "final_answer_patterns": [f"{row}{column}"],
+    }
+    return plan, evidence
+
+
 async def _generate_candidate_with_plan(
-    db: AsyncSession, category: str, difficulty: int
+    db: AsyncSession, category: str, difficulty: int, *, retry: bool = False
 ) -> tuple[dict, dict]:
     logger.info("Generating %r difficulty %d...", category, difficulty)
-    plan = await _generate_valid_plan(category, difficulty)
-    example = await _fetch_example(db, category, difficulty)
+    evidence = None
+    if retry and category == "logic" and difficulty == 1:
+        plan, evidence = _grid_retry()
+        reason = validate_challenge_plan(plan, category, difficulty)
+        if reason:
+            raise CandidateGenerationError(reason)
+        logger.info("Using a verified grid intersection for this Level 1 retry.")
+    else:
+        plan = await _generate_valid_plan(category, difficulty)
+    if category == "logic" and difficulty == 1:
+        example = "Use the schema below. Create a fresh setting without named suspects."
+    else:
+        example = await _fetch_example(db, category, difficulty)
     prompt = _build_generation_prompt(category, difficulty, plan, example)
+    if evidence:
+        prompt += ("\nWrite an original title, summary and atmosphere about a missing item on a grid. "
+                   "Do not add other constraints or reveal coordinates. These fields are fixed by the server "
+                   "and will be inserted unchanged into stage 1 and the final answer key:\n" + json.dumps(evidence))
     raw_response = await call_gemini(
         prompt, settings.GEMINI_API_KEY, settings.MYSTERY_GENERATOR_MODEL
     )
     raw = _extract_json(raw_response)
     if not isinstance(raw, dict):
         raise CandidateGenerationError("generation returned JSON that is not an object")
+    if evidence:
+        stages = raw.get("stages")
+        if not isinstance(stages, list) or len(stages) != 1 or not isinstance(stages[0], dict):
+            raise CandidateGenerationError("Expected a single grid stage.")
+        stages[0].update(context=evidence["context"], clues=evidence["clues"])
+        raw["final_answer_patterns"] = evidence["final_answer_patterns"]
     # Make the plan visible to the validator instead of keeping it as hidden
     # generator state. Pydantic ignores this top-level validation metadata, and
     # it is not persisted; validate_mystery.py checks consistency when present.
@@ -746,6 +801,7 @@ async def generate_for_category(
         stats["rejections"].append("Quantity must be greater than zero.")
         return stats
 
+    retry_logic = False
     accepted = 0
     max_total_attempts = quantity * MAX_ATTEMPTS_PER_MYSTERY
     while accepted < quantity and stats["attempts"] < max_total_attempts:
@@ -756,7 +812,12 @@ async def generate_for_category(
             stats["attempts"], max_total_attempts, category, this_difficulty,
         )
         try:
-            raw, plan = await _generate_candidate_with_plan(db, category, this_difficulty)
+            use_grid = retry_logic and this_difficulty == 1
+            if category == "logic" and this_difficulty == 1:
+                retry_logic = not use_grid
+            raw, plan = await _generate_candidate_with_plan(db, category, this_difficulty, retry=use_grid)
+        except GeminiUnavailable:
+            raise
         except Exception as exc:  # noqa: BLE001 — a rejected candidate must not abort the batch
             await db.rollback()
             stats["rejected"] += 1
@@ -780,6 +841,8 @@ async def generate_for_category(
             validated_candidate, result = await validate_mystery(
                 db, raw, settings.GEMINI_API_KEY, settings.mystery_review_model
             )
+        except GeminiUnavailable:
+            raise
         except Exception as exc:  # noqa: BLE001
             await db.rollback()
             stats["rejected"] += 1
@@ -796,9 +859,12 @@ async def generate_for_category(
             logger.warning("Candidate rejected: %s", reason)
             continue
 
+        if this_difficulty == 1:
+            retry_logic = False
         stats["valid"] += 1
         if dry_run:
             logger.info("Candidate accepted by all validators (dry run; not saved).")
+            print(validated_candidate.model_dump_json(indent=2))
         else:
             try:
                 await save_mystery(db, validated_candidate, settings.MYSTERY_AUTO_PUBLISH)
@@ -881,4 +947,7 @@ async def main() -> None:
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    try:
+        asyncio.run(main())
+    except GeminiUnavailable as exc:
+        sys.exit(str(exc))
