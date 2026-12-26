@@ -351,7 +351,15 @@ GEMINI_API_KEY=...
 ```
 The model (`MYSTERY_GENERATOR_MODEL`, default `gemini-3.5-flash-lite`) is called through a small shared client,
 `apps/api/app/ai/gemini.py`, used by both the generator and the semantic validator below.
-Leave it blank to skip this feature entirely — everything else in the app works fine without it.
+Leave `GEMINI_API_KEY` blank to disable generation. Set `MYSTERY_VALIDATOR_MODEL` to a Gemini model
+available to the same key to choose a separate reviewer. Blank uses the generator model.
+
+Each stage gets a blind solve using only unlocked clues, context, title, category and prior solved
+checkpoints. The submission must pass the gameplay matcher. A second call checks all accepted variants,
+ambiguity, cooperation and dependencies, with a minimum quality score of 85. A final review checks the
+whole mystery against the requested level. These model judgments can still be wrong.
+For N stages, full validation costs 2N + 1 calls, excluding planning, generation and retries.
+A failed check stops the candidate early. Dry runs still consume API credits.
 
 **From the command line:**
 ```bash

@@ -6,6 +6,7 @@ call a real Gemini endpoint or mutate a database.
 from __future__ import annotations
 
 import json
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -249,3 +250,108 @@ async def test_level_one_does_not_require_multistage_dependency_scores(monkeypat
     monkeypatch.setattr(validator, "call_gemini", fake_gemini)
     result = await validator.validate_whole_mystery(candidate, "test-key", "test-model")
     assert result.is_valid, result.reason
+
+
+def blind_response(answer="silver bell", **changes):
+    return json.dumps({
+        "answer": answer, "sufficient": True, "unique": True, "needs_a": True,
+        "needs_b": True, "alternatives": [], "reason": "Two records intersect.", **changes,
+    })
+
+
+def audit_response(**changes):
+    return json.dumps({
+        "all_answers_correct": True, "unambiguous": True, "both_clues_required": True,
+        "operation_required": True, "checkpoint_used_if_present": True,
+        "confidence": 99, "reason": "Verified both records.", **changes,
+    })
+
+
+@pytest.mark.parametrize("level", range(1, 6))
+async def test_blind_solver_only_receives_unlocked_information(level, monkeypatch):
+    raw = make_candidate(level)
+    raw["final_answer_patterns"].append("bell of silver")
+    monkeypatch.setattr(validator, "check_duplicates", AsyncMock(return_value=validator.ValidationResult.ok("duplicate")))
+    calls = []
+
+    async def review(prompt, api_key, model):
+        assert model == "reviewer"
+        calls.append(prompt)
+        if prompt.startswith(validator.BLIND_SOLVE_PROMPT):
+            data = json.loads(prompt.removeprefix(validator.BLIND_SOLVE_PROMPT))
+            stages = data["stages"]
+            index = len(stages) - 1
+            assert index == (len(calls) - 1) // 2
+            assert "silver bell" not in prompt and "bell of silver" not in prompt
+            assert "reasoning_operation" not in prompt and "checkpoint_answer_patterns" not in prompt
+            assert "solved_checkpoint" not in stages[-1]
+            if index:
+                assert stages[-2]["solved_checkpoint"] == raw["stages"][index - 1]["checkpoint_answer_patterns"][0]
+            return blind_response((raw["stages"][index]["checkpoint_answer_patterns"] or ["Silver   Bell!"])[0])
+        if prompt.startswith(validator.SEMANTIC_VALIDATION_PROMPT):
+            return audit_response()
+        return json.dumps({key: 95 for key in validator._SCORE_KEYS})
+
+    monkeypatch.setattr(validator, "call_gemini", review)
+    _, result = await validator.validate_mystery(None, raw, "key", "reviewer")
+    assert result.is_valid, result.reason
+    assert len(calls) == 2 * len(raw["stages"]) + 1
+
+
+@pytest.mark.parametrize("response", [
+    blind_response(sufficient=False), blind_response(unique=False),
+    blind_response(needs_a=False), blind_response(needs_b=False),
+    blind_response(alternatives=["gold bell"]), blind_response(unique="true"),
+    blind_response(answer=None), "{}", "invalid JSON",
+])
+async def test_unresolved_blind_solve_stops_before_audit(response, monkeypatch):
+    mock = AsyncMock(return_value=response)
+    monkeypatch.setattr(validator, "call_gemini", mock)
+    result = await validator.validate_semantics(MysteryCandidate.model_validate(make_candidate(1)), "k", "m")
+    assert not result.is_valid
+    mock.assert_awaited_once()
+
+
+async def test_incorrect_sequence_key_is_rejected(monkeypatch):
+    raw = make_candidate(1)
+    stage = raw["stages"][0]
+    stage["context"] = "Enter the missing number."
+    stage["clues"][0]["text"] = "The log reads 3, 6, 9, …, _, 21."
+    stage["clues"][1]["text"] = "Add three each time. The blank immediately precedes the last entry."
+    raw["final_answer_patterns"] = ["15"]
+    monkeypatch.setattr(validator, "call_gemini", AsyncMock(return_value=blind_response("18")))
+    result = await validator.validate_semantics(MysteryCandidate.model_validate(raw), "k", "m")
+    assert not result.is_valid
+    assert "did not match" in result.reason
+
+
+@pytest.mark.parametrize("change", [
+    {"all_answers_correct": False}, {"unambiguous": False}, {"both_clues_required": False},
+    {"checkpoint_used_if_present": False}, {"operation_required": False},
+    {"confidence": 84}, {"confidence": True}, {"reason": ""},
+])
+async def test_audit_can_veto_a_matching_primary_answer(change, monkeypatch):
+    raw = make_candidate(1)
+    raw["final_answer_patterns"].append("silvr bell")
+    mock = AsyncMock(side_effect=[blind_response(), audit_response(**change)])
+    monkeypatch.setattr(validator, "call_gemini", mock)
+    result = await validator.validate_semantics(MysteryCandidate.model_validate(raw), "k", "m")
+    assert not result.is_valid
+    assert "silvr bell" in mock.await_args.args[0]
+
+
+def test_unlocked_text_cannot_give_away_future_answers():
+    raw = make_candidate(5)
+    raw["stages"][0]["context"] = "Follow the north passage."
+    assert not validator.validate_structure(raw)[1].is_valid
+    raw = make_candidate(1)
+    raw["title"] = "The Silver Bell"
+    assert not validator.validate_structure(raw)[1].is_valid
+
+
+@pytest.mark.parametrize("override, expected", [(" ", "generator"), ("reviewer", "reviewer")])
+def test_review_model_fallback(override, expected):
+    from app.config.settings import Settings
+
+    settings = Settings(MYSTERY_GENERATOR_MODEL="generator", MYSTERY_VALIDATOR_MODEL=override)
+    assert settings.mystery_review_model == expected
