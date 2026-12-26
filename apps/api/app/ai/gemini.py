@@ -1,67 +1,101 @@
-"""
-Shared Gemini client for Pairza's AI-assisted mystery pipeline (generation and semantic
-validation — scripts/generate_mysteries.py and scripts/validate_mystery.py). One thin
-wrapper around the official `google-genai` SDK, so both scripts call the same function
-instead of each owning their own API plumbing — the role `validate_mystery.py`'s old
-`_call_anthropic` played before this migration.
+"""Pace every generation and review request, including retries, through Redis."""
+import asyncio
+import logging
+import math
+import random
+from datetime import datetime
+from zoneinfo import ZoneInfo
 
-Uses `client.aio.models.generate_content`, the SDK's real async method (not a sync call
-wrapped in a thread), so this offline batch job never blocks anything sharing its event
-loop — see https://googleapis.github.io/python-genai/ ("client.aio exposes all the
-analogous async methods that are available on client").
-
-No retry/backoff is implemented here on purpose: the existing pipeline already retries at
-the batch level (`generate_for_category` tries up to `MAX_ATTEMPTS_PER_MYSTERY` times per
-mystery, each attempt a fresh call), and duplicating that as a second, inner retry loop
-would be new behavior this migration isn't meant to introduce. A single Gemini failure
-here surfaces as one exception, exactly like a single Anthropic failure used to.
-"""
 from google import genai
 from google.genai import errors as genai_errors
 from google.genai import types
 
+from app.common.redis_client import get_redis
+from app.config.settings import get_settings
 
-class GeminiConfigError(RuntimeError):
-    """No API key configured — distinct from a call that reached Gemini and then failed."""
+logger = logging.getLogger(__name__)
+
+# Reserve one slot and count it atomically across CLI and admin workers.
+# The date in the key determines the reset. Expiry only cleans up old keys.
+_RESERVE = """
+local used = tonumber(redis.call('GET', KEYS[2]) or '0')
+if used >= tonumber(ARGV[2]) then return -1 end
+local wait = redis.call('PTTL', KEYS[1])
+if wait > 0 then return wait end
+redis.call('PSETEX', KEYS[1], ARGV[1], '1')
+if redis.call('INCR', KEYS[2]) == 1 then redis.call('EXPIRE', KEYS[2], 172800) end
+return 0
+"""
 
 
 class GeminiCallError(RuntimeError):
-    """Gemini was reachable but the call itself failed: a rate limit, a server error, an
-    empty response, or anything else. Built only from the model name and Gemini's own
-    status/message — never from the request itself, so the API key can't end up in a log
-    line or a rejection reason shown in the admin panel."""
+    """A response was returned but cannot be used."""
+
+
+class GeminiUnavailable(GeminiCallError):
+    """Stop the batch. Replacing a candidate cannot resolve this failure."""
+
+
+class GeminiConfigError(GeminiUnavailable):
+    """No API key configured."""
+
+
+async def _reserve() -> None:
+    settings = get_settings()
+    interval_ms = math.ceil(60000 / settings.GEMINI_MAX_RPM)
+    while True:
+        day = datetime.now(ZoneInfo("America/Los_Angeles")).date()
+        try:
+            wait = await get_redis().eval(
+                _RESERVE, 2, "pairza:{gemini}:slot", f"pairza:{{gemini}}:calls:{day}",
+                interval_ms, settings.GEMINI_MAX_RPD,
+            )
+        except Exception as exc:
+            raise GeminiUnavailable("Gemini pacing unavailable. Check Redis before restarting.") from exc
+        if wait < 0:
+            raise GeminiUnavailable("Pairza daily Gemini budget reached. Resets at midnight Pacific time.")
+        if wait == 0:
+            return
+        await asyncio.sleep(wait / 1000)
 
 
 async def call_gemini(prompt: str, api_key: str, model: str) -> str:
-    """
-    Sends `prompt` to `model` with JSON output mode and returns the raw response text.
-    Callers own interpreting that text (generation's JSON parsing, semantic validation's
-    confidence/reason parsing) — this function only owns talking to Gemini.
-
-    Every existing caller already wraps this in a broad `except Exception` (see
-    `generate_one_candidate` and `validate_semantics`), so one bad call here still can't
-    take down a whole generation batch — that safety net is unchanged by this migration.
-    """
     if not api_key:
         raise GeminiConfigError("No GEMINI_API_KEY configured — cannot call Gemini.")
 
-    client = genai.Client(api_key=api_key)
-    try:
-        response = await client.aio.models.generate_content(
-            model=model,
-            contents=prompt,
-            config=types.GenerateContentConfig(
-                response_mime_type="application/json",
-            ),
-        )
-    except genai_errors.APIError as exc:
-        # exc.code and exc.status come from Gemini's own response, never from what we sent — safe to surface.
-        status = getattr(exc, "status", None)
-        raise GeminiCallError(f"Gemini API error calling {model}: {exc.code}{f' {status}' if status else ''}") from exc
-    except Exception as exc:
-        raise GeminiCallError(f"Gemini call to {model} failed: {exc}") from exc
+    retries = get_settings().GEMINI_MAX_RETRIES
+    # Disable SDK-level retries so each attempt has to acquire a slot.
+    options = types.HttpOptions(retry_options=types.HttpRetryOptions(attempts=1))
+    async with genai.Client(api_key=api_key, http_options=options).aio as client:
+        for attempt in range(retries + 1):
+            await _reserve()
+            try:
+                response = await client.models.generate_content(
+                    model=model, contents=prompt,
+                    config=types.GenerateContentConfig(response_mime_type="application/json"),
+                )
+            except genai_errors.APIError as exc:
+                if exc.code not in (429, 503) or attempt == retries:
+                    raise GeminiUnavailable(f"Gemini {model} HTTP {exc.code}. Batch stopped.") from exc
+                delay = min(120, 10 * 2**attempt + random.random())
+                headers = getattr(getattr(exc, "response", None), "headers", {})
+                hint = headers.get("retry-after", "")
+                if hint.isdigit():
+                    if int(hint) > 120:
+                        raise GeminiUnavailable(f"Gemini requested a {hint}s pause. Batch stopped.") from exc
+                    delay = max(delay, int(hint))
+                logger.warning("Gemini HTTP %s. Retrying same request in %.1fs (%d/%d).",
+                               exc.code, delay, attempt + 1, retries)
+                await asyncio.sleep(delay)
+                continue
+            except Exception as exc:
+                raise GeminiUnavailable(f"Gemini transport failed for {model}. Batch stopped.") from exc
 
-    if not response.text:
-        raise GeminiCallError(f"Gemini ({model}) returned an empty response.")
-
-    return response.text
+            usage = getattr(response, "usage_metadata", None)
+            if usage:
+                logger.info("Gemini %s tokens input=%s total=%s", model, usage.prompt_token_count,
+                            usage.total_token_count)
+            if not response.text:
+                raise GeminiCallError(f"Gemini ({model}) returned an empty response.")
+            return response.text
+    raise GeminiUnavailable("Gemini request did not complete.")

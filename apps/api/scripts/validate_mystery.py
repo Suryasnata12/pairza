@@ -33,7 +33,7 @@ from pydantic import ValidationError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.ai.gemini import call_gemini
+from app.ai.gemini import GeminiUnavailable, call_gemini
 from app.config.settings import get_settings
 from app.mysteries.difficulty import get_difficulty_tier
 from app.mysteries.models import MYSTERY_CATEGORIES, Mystery
@@ -614,6 +614,8 @@ async def validate_semantics(candidate: MysteryCandidate, api_key: str, model: s
         try:
             prompt = BLIND_SOLVE_PROMPT + json.dumps(player_data, ensure_ascii=False)
             solution = _extract_json(await call_gemini(prompt, api_key, model))
+        except GeminiUnavailable:
+            raise
         except Exception as exc:
             return ValidationResult.fail("semantic", f"{label}: blind solve failed ({exc}).")
 
@@ -640,6 +642,8 @@ async def validate_semantics(candidate: MysteryCandidate, api_key: str, model: s
         try:
             prompt = SEMANTIC_VALIDATION_PROMPT + json.dumps(audit, ensure_ascii=False)
             judgment = _extract_json(await call_gemini(prompt, api_key, model))
+        except GeminiUnavailable:
+            raise
         except Exception as exc:
             return ValidationResult.fail("semantic", f"{label}: semantic validation call failed ({exc}).")
 
@@ -749,6 +753,8 @@ async def validate_whole_mystery(
     )
     try:
         judgment = _extract_json(await call_gemini(prompt, api_key, model))
+    except GeminiUnavailable:
+        raise
     except Exception as exc:
         return ValidationResult.fail("whole_mystery", f"Whole-mystery semantic validation call failed ({exc}).")
 
@@ -856,4 +862,7 @@ async def _main() -> None:
 
 
 if __name__ == "__main__":
-    asyncio.run(_main())
+    try:
+        asyncio.run(_main())
+    except GeminiUnavailable as exc:
+        sys.exit(str(exc))
